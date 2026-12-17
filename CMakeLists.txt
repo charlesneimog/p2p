@@ -309,6 +309,17 @@ target_sources(
             "${Gem_SOURCE_DIR}/src/Gem/PixConvertSSE2.cpp"
             "${Gem_SOURCE_DIR}/src/Utils/SIMD.cpp"
             "${Gem_SOURCE_DIR}/src/Utils/Thread.cpp")
+if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # MinGW must resolve GemCache and GemState when linking the receiver DLL.
+    # LTO discards the unused window and OpenGL code in Gem's state implementation.
+    set(P2P_GEM_STATE_SOURCES
+        "${Gem_SOURCE_DIR}/src/Gem/Cache.cpp"
+        "${Gem_SOURCE_DIR}/src/Gem/State.cpp"
+        "${Gem_SOURCE_DIR}/src/Gem/GLStack.cpp")
+    target_sources(p2p_pd_r_video PRIVATE ${P2P_GEM_STATE_SOURCES})
+    set_source_files_properties(${P2P_GEM_STATE_SOURCES} PROPERTIES COMPILE_OPTIONS "-O2;-flto;-fvisibility=hidden")
+    target_link_options(p2p_pd_r_video PRIVATE -flto)
+endif()
 if(UNIX)
     target_compile_definitions(p2p_core PUBLIC HAVE_UNISTD_H=1 HAVE_SYS_TIME_H=1 HAVE_SYS_TYPES_H=1)
 endif()

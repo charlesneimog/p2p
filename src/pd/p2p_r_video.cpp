@@ -9,10 +9,12 @@
 #include <string>
 
 #ifdef P2P_VIDEO
+#include "Gem/Cache.h"
 #include "Gem/Image.h"
 #include "Gem/State.h"
 extern "C" {
 #include <libavutil/pixdesc.h>
+#include <m_imp.h>
 }
 #endif
 
@@ -28,6 +30,7 @@ struct P2PRVideo {
     bool m_MissingReported;
     bool m_AmbiguityReported;
 #ifdef P2P_VIDEO
+    GemCache *m_HeadlessCache;
     pixBlock *m_Pixels;
     uint64_t m_Serial;
 #endif
@@ -98,10 +101,15 @@ static void P2PRVideoPoll(P2PRVideo *object) {
 }
 
 // ─────────────────────────────────────
-static void P2PRVideoGemState(P2PRVideo *object, t_symbol *, int argc, t_atom *argv) {
+static void P2PRVideoGemState(P2PRVideo *object, t_symbol *selector, int argc, t_atom *argv) {
 #ifndef P2P_VIDEO
     outlet_anything(object->m_GemOutlet, gensym("gem_state"), argc, argv);
 #else
+    // gemhead also sends a single float when rendering starts or stops.
+    if (argc == 1 && argv[0].a_type == A_FLOAT) {
+        outlet_anything(object->m_GemOutlet, selector, argc, argv);
+        return;
+    }
     if (argc != 2 || argv[0].a_type != A_POINTER || argv[1].a_type != A_POINTER) {
         pd_error(object, "[p2p.r.video] expected 2 GEM state pointers");
         return;
@@ -133,6 +141,9 @@ static void P2PRVideoGemState(P2PRVideo *object, t_symbol *, int argc, t_atom *a
                 peer->m_VideoFrame
                     ? av_get_pix_fmt_name(static_cast<AVPixelFormat>(peer->m_VideoFrame->format))
                     : nullptr;
+            if (!format_name && peer->m_VideoDecoder) {
+                format_name = av_get_pix_fmt_name(peer->m_VideoDecoder->pix_fmt);
+            }
             pixel_format = format_name ? format_name : "unknown";
             object->m_Pixels->image.xsize = width;
             object->m_Pixels->image.ysize = height;
@@ -150,12 +161,31 @@ static void P2PRVideoGemState(P2PRVideo *object, t_symbol *, int argc, t_atom *a
         }
     }
     if (replaced) {
+        // A newly connected pix object needs its first frame marked as new to fill its cache.
+        t_outlet *outlet;
+        if (selector == &s_bang && !obj_starttraverseoutlet(&object->m_Object, &outlet, 0)) {
+            object->m_Serial = 0;
+        }
         P2PRVideoOutputInfo(object, width, height, codec.c_str(), pixel_format.c_str());
+    } else if (selector == &s_bang) {
+        return;
     }
     outlet_anything(object->m_GemOutlet, gensym("gem_state"), argc, argv);
     if (replaced) {
         state->set(GemState::_PIX, previous);
     }
+#endif
+}
+
+// ─────────────────────────────────────
+static void P2PRVideoBang(P2PRVideo *object) {
+#ifdef P2P_VIDEO
+    // GEM objects can retain the cache between messages. The state is local to this dispatch.
+    GemState state;
+    t_atom args[2];
+    SETPOINTER(args, reinterpret_cast<t_gpointer *>(object->m_HeadlessCache));
+    SETPOINTER(args + 1, reinterpret_cast<t_gpointer *>(&state));
+    P2PRVideoGemState(object, &s_bang, 2, args);
 #endif
 }
 
@@ -172,6 +202,7 @@ static void *P2PRVideoNew(t_symbol *, int argc, t_atom *argv) {
     object->m_InfoOutlet = outlet_new(&object->m_Object, &s_anything);
     object->m_AttachClock = clock_new(object, reinterpret_cast<t_method>(P2PRVideoPoll));
 #ifdef P2P_VIDEO
+    object->m_HeadlessCache = new GemCache(nullptr);
     object->m_Pixels = new pixBlock();
     object->m_Serial = 0;
 #else
@@ -194,6 +225,7 @@ static void P2PRVideoFree(P2PRVideo *object) {
     clock_free(object->m_AttachClock);
     P2PRVideoDetach(object);
 #ifdef P2P_VIDEO
+    delete object->m_HeadlessCache;
     delete object->m_Pixels;
 #endif
     delete object->m_Session;
@@ -206,6 +238,7 @@ extern "C" void setup_p2p0x2er0x2evideo() {
     t_class *host_class = class_new(
         gensym("p2p.r.video"), reinterpret_cast<t_newmethod>(P2PRVideoNew),
         reinterpret_cast<t_method>(P2PRVideoFree), sizeof(P2PRVideo), CLASS_DEFAULT, A_GIMME, 0);
+    class_addbang(host_class, reinterpret_cast<t_method>(P2PRVideoBang));
     class_addmethod(host_class, reinterpret_cast<t_method>(P2PRVideoGemState), gensym("gem_state"),
                     A_GIMME, 0);
     P2PRVideo::GetClass() = host_class;
